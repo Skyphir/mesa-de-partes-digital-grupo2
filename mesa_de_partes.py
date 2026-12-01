@@ -1,17 +1,90 @@
+"""
+MESA DE PARTES DIGITAL - Prototipo de consola
+Fundamentos de Programación (CIIN1205P) - UPN
+
+PROBLEMA
+    La mesa de partes registra los expedientes a mano en cuadernos y archivadores:
+    buscar un trámite obliga a revisar página por página, se cometen errores de
+    lectura/digitación y se pierden o repiten registros.
+
+ENTRADAS  (lo que escribe el usuario)
+    Tipo de documento, remitente, DNI, asunto, prioridad, área de destino,
+    número de folios, nuevo estado / observación y las opciones del menú.
+    El código (EXP-AAAA-NNNN) y la fecha-hora se generan solos para evitar
+    duplicados y errores de digitación.
+
+PROCESOS
+    1. Validar cada dato antes de aceptarlo.
+    2. Registrar el expediente en los arreglos paralelos.
+    3. Buscar: secuencial (cualquier campo) y binaria (código, si está ordenado).
+    4. Ordenar por inserción según el criterio elegido.
+    5. Cambiar el estado del trámite (seguimiento) y eliminar expedientes.
+    6. Guardar y cargar los datos desde archivos de texto.
+
+SALIDAS
+    Mensajes de confirmación o error, expedientes encontrados, listados
+    ordenados, reporte resumen por estado/prioridad/tipo y los archivos
+    expedientes.txt y seguimiento.txt actualizados.
+
+ESTRUCTURA DE DATOS
+    - Seis arreglos paralelos (listas): codigos, fechas, tipos, remitentes,
+      asuntos, dnis. La posición i de cada lista pertenece al MISMO expediente.
+    - Un diccionario `seguimiento` cuya clave es el código del expediente y su
+      valor es otro diccionario con estado, prioridad, área, folios, fechas y
+      observación.
+
+DECISIONES DE DISEÑO (resumen para la sustentación)
+    - Arreglos paralelos: es el tema del curso y deja visible la lógica. Como
+      riesgo, hay que mover las seis listas a la vez; por eso existe UNA sola
+      función de ordenamiento que mueve todas las listas juntas.
+    - Algoritmos propios (inserción, búsqueda secuencial y binaria) en lugar de
+      sorted() o index(), para poder explicarlos paso a paso.
+    - Separador ';' en los archivos: se prohíbe dentro de los textos.
+    - Guardado seguro: se escribe un archivo temporal y luego se reemplaza el
+      original, así un corte a mitad de escritura no borra los datos.
+"""
+
 import os
 from datetime import datetime
 
-MAX_EXPEDIENTES = 100
-
 
 # =====================================================================
-# PARTE 1: ARCHIVO expedientes.txt  (datos básicos del expediente)
+# 0. CONFIGURACIÓN
 # =====================================================================
 
-ARCHIVO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "expedientes.txt")
+CARPETA = os.path.dirname(os.path.abspath(__file__))
+ARCHIVO = os.path.join(CARPETA, "expedientes.txt")
+ARCHIVO_SEGUIMIENTO = os.path.join(CARPETA, "seguimiento.txt")
 SEPARADOR = ";"
-TIPOS_VALIDOS = ["Oficio", "Carta", "Solicitud", "Informe", "Memorando"]
+MAX_EXPEDIENTES = 100
+LINEA = "-" * 45
 
+TIPOS_VALIDOS = ["Oficio", "Carta", "Solicitud", "Informe", "Memorando"]
+ESTADOS_VALIDOS = ["Pendiente", "En proceso", "Derivado", "Atendido", "Archivado"]
+PRIORIDADES_VALIDAS = ["Alta", "Media", "Baja"]
+AREAS_DESTINO = [
+    "Administración", "Archivo", "Asesoría Jurídica", "Contabilidad",
+    "Dirección General", "Mesa de Partes", "Recursos Humanos", "Secretaría General",
+]
+OTRA_AREA = "Otra área (ingresar manualmente)"
+
+# Criterios de ordenamiento: (texto del menú, campo, descendente)
+CRITERIOS = [
+    ("Por código (menor a mayor)", "codigo", False),
+    ("Por código (mayor a menor)", "codigo", True),
+    ("Por nombre del remitente (A-Z)", "remitente", False),
+    ("Por nombre del remitente (Z-A)", "remitente", True),
+    ("Por fecha (más antiguo primero)", "fecha", False),
+    ("Por fecha (más nuevo primero)", "fecha", True),
+    ("Por prioridad (Alta, Media, Baja)", "prioridad", False),
+    ("Por prioridad (Baja, Media, Alta)", "prioridad", True),
+    ("Por tipo de documento", "tipo", False),
+]
+
+
+# =====================================================================
+# 1. ENTRADAS: lectura y validación de datos
+# =====================================================================
 
 def leer_no_vacio(mensaje):
     """Solicita un dato hasta que no esté vacío."""
@@ -23,7 +96,7 @@ def leer_no_vacio(mensaje):
 
 
 def elegir_opcion(titulo, opciones, permitir_cancelar=False):
-    """Muestra las opciones numeradas y devuelve la elegida (solo se escribe el número).
+    """Muestra las opciones numeradas y devuelve la elegida (se escribe el número).
     Si permitir_cancelar es True, el 0 cancela y devuelve None."""
     print(titulo)
     for n in range(len(opciones)):
@@ -39,52 +112,13 @@ def elegir_opcion(titulo, opciones, permitir_cancelar=False):
         print("Opción no válida. Ingrese solo el número de la opción.")
 
 
-def generar_codigo(codigos):
-    """Genera el siguiente código EXP-AAAA-NNNN sumando 1 al último número."""
-    anio = str(datetime.now().year)
-    prefijo = f"EXP-{anio}-"
-    mayor = 0
-    for c in codigos:
-        if c.startswith(prefijo):
-            numero = c[len(prefijo):]
-            if numero.isdigit() and int(numero) > mayor:
-                mayor = int(numero)
-    return f"{prefijo}{mayor + 1:04d}"
-
-
-def leer_fecha(mensaje):
-
-    while True:
-        texto = leer_no_vacio(mensaje)
-        try:
-            fecha = datetime.strptime(texto, "%d/%m/%Y")
-        except ValueError:
-            print("Fecha inválida. Use DD/MM/AAAA (ej.: 02/03/2026).")
-            continue
-        if fecha > datetime.now():
-            print("La fecha no puede ser futura.")
-            continue
-        return fecha.strftime("%d/%m/%Y")
-
-
-def convertir_fecha(texto):
-    """Convierte el texto de una fecha en datetime. Acepta las fechas con
-    segundos, con minutos o sin hora (expedientes antiguos)."""
-    for formato in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y"):
-        try:
-            return datetime.strptime(texto, formato)
-        except ValueError:
-            pass
-    return datetime.min
-
-
-def leer_tipo(mensaje):
-
-    return elegir_opcion(mensaje, TIPOS_VALIDOS)
+def confirmar(pregunta):
+    """Devuelve True si el usuario elige 'Sí'."""
+    return elegir_opcion(pregunta, ["Sí", "No"]) == "Sí"
 
 
 def leer_dni(mensaje):
-
+    """DNI peruano: exactamente 8 dígitos."""
     while True:
         texto = leer_no_vacio(mensaje)
         if texto.isdigit() and len(texto) == 8:
@@ -93,9 +127,11 @@ def leer_dni(mensaje):
 
 
 def leer_texto(mensaje, minimo, maximo):
-
+    """Texto entre `minimo` y `maximo` caracteres, sin el separador ';'.
+    Los espacios repetidos se reducen a uno ('Juan   Pérez' -> 'Juan Pérez')
+    para que luego la búsqueda por nombre no falle por un espacio de más."""
     while True:
-        texto = leer_no_vacio(mensaje)
+        texto = " ".join(leer_no_vacio(mensaje).split())
         if SEPARADOR in texto:
             print("No se permite el carácter ';'.")
         elif not (minimo <= len(texto) <= maximo):
@@ -104,293 +140,8 @@ def leer_texto(mensaje, minimo, maximo):
             return texto
 
 
-def guardar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis):
-
-    with open(ARCHIVO, "w", encoding="utf-8") as archivo:
-        for i in range(len(codigos)):
-            linea = SEPARADOR.join(
-                [codigos[i], fechas[i], tipos[i], remitentes[i], asuntos[i], dnis[i]]
-            )
-            archivo.write(linea + "\n")
-
-
-def cargar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis):
-
-    if not os.path.exists(ARCHIVO):
-        return 0
-    with open(ARCHIVO, "r", encoding="utf-8") as archivo:
-        for linea in archivo:
-            campos = linea.rstrip("\n").split(SEPARADOR)
-            if len(campos) < 5:
-                continue
-            codigos.append(campos[0])
-            fechas.append(campos[1])
-            tipos.append(campos[2])
-            remitentes.append(campos[3])
-            asuntos.append(campos[4])
-            dnis.append(campos[5] if len(campos) > 5 else "")
-    return len(codigos)
-
-
-def mostrar_expediente(codigos, fechas, tipos, remitentes, asuntos, dnis, i):
-
-    print(f"Código: {codigos[i]}")
-    print(f"Fecha y hora: {fechas[i]}")
-    print(f"Tipo: {tipos[i]}")
-    print(f"Remitente: {remitentes[i]}")
-    print(f"DNI: {dnis[i]}")
-    print(f"Asunto: {asuntos[i]}")
-
-
-def buscar_por_nombre(remitentes, texto):
-
-    texto = texto.strip().lower()
-    return [i for i in range(len(remitentes)) if texto in remitentes[i].lower()]
-
-
-def buscar_por_dni(dnis, dni):
-
-    dni = dni.strip()
-    return [i for i in range(len(dnis)) if dnis[i] == dni]
-
-
-def buscar_por_folios(codigos, seguimiento, folios):
-    """Devuelve las posiciones que coinciden con el número de folios."""
-    folios = str(folios).strip()
-    return [
-        i for i, codigo in enumerate(codigos)
-        if seguimiento[codigo]["folios"] == folios
-    ]
-
-
-def buscar_expediente(codigos, codigo_buscado):
-
-    codigo_buscado = codigo_buscado.strip().upper()
-    for i in range(len(codigos)):
-        if codigos[i] == codigo_buscado:
-            return i
-    return -1
-
-
-def ordenar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis):
-    """Ordena los expedientes por código mediante inserción."""
-    for i in range(1, len(codigos)):
-        codigo = codigos[i]
-        fecha = fechas[i]
-        tipo = tipos[i]
-        remitente = remitentes[i]
-        asunto = asuntos[i]
-        dni = dnis[i]  # también se mueve el DNI
-        j = i - 1
-        while j >= 0 and codigos[j] > codigo:
-            codigos[j + 1] = codigos[j]
-            fechas[j + 1] = fechas[j]
-            tipos[j + 1] = tipos[j]
-            remitentes[j + 1] = remitentes[j]
-            asuntos[j + 1] = asuntos[j]
-            dnis[j + 1] = dnis[j]
-            j -= 1
-        codigos[j + 1] = codigo
-        fechas[j + 1] = fecha
-        tipos[j + 1] = tipo
-        remitentes[j + 1] = remitente
-        asuntos[j + 1] = asunto
-        dnis[j + 1] = dni
-
-
-def listar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
-    if not codigos:
-        print("No hay expedientes registrados.")
-        return
-    for i in range(len(codigos)):
-        print("-" * 45)
-        mostrar_expediente_completo(
-            codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento, i
-        )
-
-
-def indices_por_nombre(remitentes):
-
-    return sorted(range(len(remitentes)), key=lambda i: remitentes[i].lower())
-
-
-def indices_por_fecha(fechas, mas_antiguo_primero=True):
-
-    return sorted(
-        range(len(fechas)),
-        key=lambda i: convertir_fecha(fechas[i]),
-        reverse=not mas_antiguo_primero,
-    )
-
-
-def listar_por_indices(indices, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
-    if not indices:
-        print("No se encontraron expedientes.")
-        return
-    for i in indices:
-        print("-" * 45)
-        mostrar_expediente_completo(
-            codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento, i
-        )
-
-
-def menu_listar(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
-    if not codigos:
-        print("No hay expedientes registrados.")
-        return
-
-    print("\n--- LISTAR EXPEDIENTES ---")
-    print("1. Todos (orden actual)")
-    print("2. Por orden alfabético (nombre del remitente, A-Z)")
-    print("3. Por fecha: del más antiguo al más nuevo")
-    print("4. Por fecha: del más nuevo al más antiguo")
-    print("5. Por prioridad: Alta, Media, Baja")
-    print("6. Por prioridad: Baja, Media, Alta")
-    print("0. Volver")
-    modo = input("Seleccione cómo listar: ").strip()
-
-    if modo == "1":
-        listar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-    elif modo == "2":
-        indices = indices_por_nombre(remitentes)
-        listar_por_indices(indices, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-    elif modo == "3":
-        indices = indices_por_fecha(fechas, True)
-        listar_por_indices(indices, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-    elif modo == "4":
-        indices = indices_por_fecha(fechas, False)
-        listar_por_indices(indices, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-    elif modo == "5":
-        indices = posiciones_por_prioridad(codigos, seguimiento, True)
-        listar_por_indices(indices, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-    elif modo == "6":
-        indices = posiciones_por_prioridad(codigos, seguimiento, False)
-        listar_por_indices(indices, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-    elif modo == "0":
-        return
-    else:
-        print("Opción no válida.")
-
-
-def ordenar_por_campo(codigos, fechas, tipos, remitentes, asuntos, dnis,
-                      lista_clave, transformar, descendente=False):
-
-    for i in range(1, len(codigos)):
-        codigo = codigos[i]
-        fecha = fechas[i]
-        tipo = tipos[i]
-        remitente = remitentes[i]
-        asunto = asuntos[i]
-        dni = dnis[i]
-        clave = transformar(lista_clave[i])
-        j = i - 1
-        while j >= 0 and (
-            (transformar(lista_clave[j]) < clave) if descendente
-            else (transformar(lista_clave[j]) > clave)
-        ):
-            codigos[j + 1] = codigos[j]
-            fechas[j + 1] = fechas[j]
-            tipos[j + 1] = tipos[j]
-            remitentes[j + 1] = remitentes[j]
-            asuntos[j + 1] = asuntos[j]
-            dnis[j + 1] = dnis[j]
-            j -= 1
-        codigos[j + 1] = codigo
-        fechas[j + 1] = fecha
-        tipos[j + 1] = tipo
-        remitentes[j + 1] = remitente
-        asuntos[j + 1] = asunto
-        dnis[j + 1] = dni
-
-
-def texto_minuscula(valor):
-    return valor.lower()
-
-
-def texto_fecha(valor):
-    return convertir_fecha(valor)
-
-
-def menu_ordenar(codigos, fechas, tipos, remitentes, asuntos, dnis):
-
-    print("\n--- ORDENAR EXPEDIENTES ---")
-    print("1. Por código (menor a mayor)")
-    print("2. Por código (mayor a menor)")
-    print("3. Por nombre del remitente (A-Z)")
-    print("4. Por nombre del remitente (Z-A)")
-    print("5. Por fecha (más antiguo primero)")
-    print("6. Por fecha (más nuevo primero)")
-    print("7. Por tipo de documento")
-    print("0. Volver")
-    modo = input("Seleccione cómo ordenar: ").strip()
-
-    criterios = {
-        "1": (codigos, texto_minuscula, False, "código (menor a mayor)"),
-        "2": (codigos, texto_minuscula, True, "código (mayor a menor)"),
-        "3": (remitentes, texto_minuscula, False, "nombre (A-Z)"),
-        "4": (remitentes, texto_minuscula, True, "nombre (Z-A)"),
-        "5": (fechas, texto_fecha, False, "fecha (más antiguo primero)"),
-        "6": (fechas, texto_fecha, True, "fecha (más nuevo primero)"),
-        "7": (tipos, texto_minuscula, False, "tipo de documento"),
-    }
-
-    if modo == "0":
-        return
-    if modo not in criterios:
-        print("Opción no válida.")
-        return
-
-    lista_clave, transformar, descendente, descripcion = criterios[modo]
-    orden_anterior = list(codigos)
-    ordenar_por_campo(codigos, fechas, tipos, remitentes, asuntos, dnis,
-                      lista_clave, transformar, descendente)
-
-    if codigos == orden_anterior:
-        print(f"Los expedientes ya estaban ordenados por {descripcion}.")
-    else:
-        guardar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis)
-        print(f"Expedientes ordenados por {descripcion} y guardados en el archivo.")
-
-
-def esta_ordenado_por_codigo(codigos):
-    """True si los códigos están de menor a mayor."""
-    for i in range(1, len(codigos)):
-        if codigos[i - 1] > codigos[i]:
-            return False
-    return True
-
-
-# =====================================================================
-# PARTE 2: ARCHIVO seguimiento.txt  (estado y seguimiento del expediente)
-# =====================================================================
-
-ARCHIVO_SEGUIMIENTO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seguimiento.txt")
-ESTADOS_VALIDOS = ["Pendiente", "En proceso", "Derivado", "Atendido", "Archivado"]
-PRIORIDADES_VALIDAS = ["Alta", "Media", "Baja"]
-AREAS_DESTINO = ["Administración", "Archivo", "Asesoría Jurídica", "Contabilidad", "Dirección General", "Mesa de Partes", "Recursos Humanos", "Secretaría General"]
-
-
-def fecha_hora_actual():
-    """Fecha y hora actual en formato DD/MM/AAAA HH:MM:SS."""
-    return datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-
-
-def leer_prioridad(mensaje):
-    """Elige la prioridad por número: 1. Alta, 2. Media, 3. Baja."""
-    return elegir_opcion(mensaje, PRIORIDADES_VALIDAS)
-
-
-def leer_area_destino():
-    """Permite elegir el área de destino de una lista numerada."""
-    opciones = AREAS_DESTINO + ["Otra área (ingresar manualmente)"]
-    area = elegir_opcion("Seleccione el área de destino:", opciones)
-    if area == "Otra área (ingresar manualmente)":
-        return leer_texto("Ingrese el área de destino: ", 3, 50)
-    return area
-
-
 def leer_folios(mensaje):
-    """Pide el número de folios (entero entre 1 y 999)."""
+    """Número de folios: entero entre 1 y 999."""
     while True:
         texto = leer_no_vacio(mensaje)
         if texto.isdecimal() and 1 <= int(texto) <= 999:
@@ -398,15 +149,18 @@ def leer_folios(mensaje):
         print("Número de folios inválido. Ingrese un número entre 1 y 999.")
 
 
-def leer_estado(mensaje):
-    """Elige el estado por número (devuelve None si cancela)."""
-    return elegir_opcion(mensaje, ESTADOS_VALIDOS, True)
+def leer_area_destino():
+    """Área de destino desde una lista, o escrita a mano si no está en la lista."""
+    area = elegir_opcion("Seleccione el área de destino:", AREAS_DESTINO + [OTRA_AREA])
+    if area == OTRA_AREA:
+        return leer_texto("Ingrese el área de destino: ", 3, 50)
+    return area
 
 
 def leer_observacion(anterior):
-    """Pide una observación opcional; si se deja vacía se mantiene la anterior."""
+    """Observación opcional; si se deja vacía se mantiene la anterior."""
     while True:
-        texto = input("Observación (Enter para dejar la anterior): ").strip()
+        texto = " ".join(input("Observación (Enter para dejar la anterior): ").split())
         if not texto:
             return anterior
         if SEPARADOR in texto:
@@ -417,10 +171,138 @@ def leer_observacion(anterior):
             return texto
 
 
-def crear_seguimiento(prioridad, area, folios, ahora=None):
-    """Crea el seguimiento de un expediente nuevo: siempre empieza en Pendiente."""
-    if ahora is None:
-        ahora = fecha_hora_actual()
+def fecha_hora_actual():
+    """Fecha y hora actual en formato DD/MM/AAAA HH:MM:SS."""
+    return datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+
+
+def convertir_fecha(texto):
+    """Convierte el texto de una fecha en datetime para poder compararlas.
+    Acepta fechas con segundos, con minutos o sin hora (registros antiguos).
+    Si no se reconoce, devuelve la fecha mínima (queda al inicio del orden)."""
+    for formato in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(texto, formato)
+        except ValueError:
+            pass
+    return datetime.min
+
+
+def generar_codigo(codigos):
+    """Genera el siguiente código EXP-AAAA-NNNN sumando 1 al mayor número del año.
+    Generarlo automáticamente elimina los códigos repetidos o mal escritos."""
+    prefijo = f"EXP-{datetime.now().year}-"
+    mayor = 0
+    for c in codigos:
+        if c.startswith(prefijo):
+            numero = c[len(prefijo):]
+            if numero.isdigit() and int(numero) > mayor:
+                mayor = int(numero)
+    return f"{prefijo}{mayor + 1:04d}"
+
+
+def normalizar_codigo(texto):
+    """'exp-2026-1' -> 'EXP-2026-0001' (tolera minúsculas y ceros omitidos)."""
+    texto = texto.strip().upper()
+    partes = texto.split("-")
+    if len(partes) == 3 and partes[0] == "EXP" and partes[2].isdigit():
+        return f"EXP-{partes[1]}-{int(partes[2]):04d}"
+    return texto
+
+
+# =====================================================================
+# 2. ARCHIVOS: guardar y cargar
+# =====================================================================
+
+def escribir_lineas(ruta, lineas):
+    """Escribe primero en un archivo temporal y luego reemplaza el original.
+    Si el programa se corta a mitad de la escritura, no se pierden los datos."""
+    temporal = ruta + ".tmp"
+    try:
+        with open(temporal, "w", encoding="utf-8") as archivo:
+            for linea in lineas:
+                archivo.write(linea + "\n")
+        os.replace(temporal, ruta)
+        return True
+    except OSError as error:
+        print(f"ERROR: no se pudo guardar {os.path.basename(ruta)} ({error}).")
+        return False
+
+
+def guardar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis):
+    lineas = []
+    for i in range(len(codigos)):
+        lineas.append(SEPARADOR.join(
+            [codigos[i], fechas[i], tipos[i], remitentes[i], asuntos[i], dnis[i]]
+        ))
+    return escribir_lineas(ARCHIVO, lineas)
+
+
+def guardar_seguimiento(codigos, seguimiento):
+    """seguimiento.txt se escribe en el mismo orden que expedientes.txt."""
+    lineas = []
+    for codigo in codigos:
+        s = seguimiento[codigo]
+        lineas.append(SEPARADOR.join([
+            codigo, s["estado"], s["prioridad"], s["area"], s["folios"],
+            s["registro"], s["actualizacion"], s["observacion"],
+        ]))
+    return escribir_lineas(ARCHIVO_SEGUIMIENTO, lineas)
+
+
+def guardar_todo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
+    ok1 = guardar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis)
+    ok2 = guardar_seguimiento(codigos, seguimiento)
+    return ok1 and ok2
+
+
+def leer_lineas(ruta):
+    """Devuelve las líneas del archivo separadas en campos ([] si no existe)."""
+    if not os.path.exists(ruta):
+        return []
+    try:
+        with open(ruta, "r", encoding="utf-8") as archivo:
+            return [linea.rstrip("\n").split(SEPARADOR) for linea in archivo if linea.strip()]
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"ERROR: no se pudo leer {os.path.basename(ruta)} ({error}).")
+        return []
+
+
+def cargar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis):
+    """Llena los arreglos desde expedientes.txt.
+    Descarta líneas incompletas o con código repetido y devuelve cuántas descartó."""
+    descartadas = 0
+    for campos in leer_lineas(ARCHIVO):
+        if len(campos) < 5 or not campos[0] or campos[0] in codigos:
+            descartadas += 1
+            continue
+        codigos.append(campos[0])
+        fechas.append(campos[1])
+        tipos.append(campos[2])
+        remitentes.append(campos[3])
+        asuntos.append(campos[4])
+        dnis.append(campos[5] if len(campos) > 5 else "")  # registros sin DNI
+    return descartadas
+
+
+def cargar_seguimiento(seguimiento):
+    """Llena el diccionario de seguimiento desde seguimiento.txt."""
+    for campos in leer_lineas(ARCHIVO_SEGUIMIENTO):
+        if len(campos) < 8:
+            continue
+        seguimiento[campos[0]] = {
+            "estado": campos[1],
+            "prioridad": campos[2],
+            "area": campos[3],
+            "folios": campos[4],
+            "registro": campos[5],
+            "actualizacion": campos[6],
+            "observacion": campos[7],
+        }
+
+
+def crear_seguimiento(prioridad, area, folios, ahora):
+    """Seguimiento de un expediente nuevo: siempre empieza en 'Pendiente'."""
     return {
         "estado": "Pendiente",
         "prioridad": prioridad,
@@ -432,58 +314,13 @@ def crear_seguimiento(prioridad, area, folios, ahora=None):
     }
 
 
-def seguimiento_por_defecto():
-    """Seguimiento para expedientes antiguos que aún no lo tenían."""
-    return {
-        "estado": "Pendiente",
-        "prioridad": "Media",
-        "area": "Sin asignar",
-        "folios": "-",
-        "registro": "No registrado",
-        "actualizacion": "No registrado",
-        "observacion": "Sin observaciones",
-    }
-
-
-def guardar_seguimiento(codigos, seguimiento):
-    """Escribe seguimiento.txt en el mismo orden que expedientes.txt."""
-    with open(ARCHIVO_SEGUIMIENTO, "w", encoding="utf-8") as archivo:
-        for codigo in codigos:
-            s = seguimiento[codigo]
-            linea = SEPARADOR.join([
-                codigo, s["estado"], s["prioridad"], s["area"], s["folios"],
-                s["registro"], s["actualizacion"], s["observacion"],
-            ])
-            archivo.write(linea + "\n")
-
-
-def cargar_seguimiento(seguimiento):
-    """Lee seguimiento.txt (si existe) y llena el diccionario."""
-    if not os.path.exists(ARCHIVO_SEGUIMIENTO):
-        return
-    with open(ARCHIVO_SEGUIMIENTO, "r", encoding="utf-8") as archivo:
-        for linea in archivo:
-            campos = linea.rstrip("\n").split(SEPARADOR)
-            if len(campos) < 8:
-                continue
-            seguimiento[campos[0]] = {
-                "estado": campos[1],
-                "prioridad": campos[2],
-                "area": campos[3],
-                "folios": campos[4],
-                "registro": campos[5],
-                "actualizacion": campos[6],
-                "observacion": campos[7],
-            }
-
-
 def completar_seguimiento(codigos, seguimiento):
-    """Mantiene ambos archivos coherentes: crea el seguimiento que falte y
+    """Mantiene los dos archivos coherentes: crea el seguimiento que falte y
     descarta el que ya no tenga expediente. Devuelve cuántos cambios hizo."""
     cambios = 0
     for codigo in codigos:
         if codigo not in seguimiento:
-            seguimiento[codigo] = seguimiento_por_defecto()
+            seguimiento[codigo] = crear_seguimiento("Media", "Sin asignar", "-", "No registrado")
             cambios += 1
     for codigo in list(seguimiento):
         if codigo not in codigos:
@@ -492,103 +329,244 @@ def completar_seguimiento(codigos, seguimiento):
     return cambios
 
 
-def mostrar_seguimiento(seguimiento, codigo):
-    """Imprime los datos de seguimiento.txt de un expediente."""
-    s = seguimiento[codigo]
-    print(f"Estado: {s['estado']}")
-    print(f"Prioridad: {s['prioridad']}")
-    print(f"Área de destino: {s['area']}")
-    print(f"Folios: {s['folios']}")
-    print(f"Fecha de registro: {s['registro']}")
-    print(f"Última actualización: {s['actualizacion']}")
-    print(f"Observaciones: {s['observacion']}")
+# =====================================================================
+# 3. BÚSQUEDA
+# =====================================================================
+
+def esta_ordenado_por_codigo(codigos):
+    """True si los códigos están de menor a mayor (requisito de la búsqueda binaria)."""
+    for i in range(1, len(codigos)):
+        if codigos[i - 1] > codigos[i]:
+            return False
+    return True
 
 
-def buscar_por_estado(codigos, seguimiento, estado):
-    """Posiciones de los expedientes que están en ese estado."""
-    return [i for i in range(len(codigos)) if seguimiento[codigos[i]]["estado"] == estado]
+def buscar_secuencial(codigos, buscado):
+    """Revisa uno por uno. Devuelve (posición o -1, comparaciones hechas)."""
+    for i in range(len(codigos)):
+        if codigos[i] == buscado:
+            return i, i + 1
+    return -1, len(codigos)
 
 
-def buscar_por_prioridad(codigos, seguimiento, prioridad):
-    """Posiciones de los expedientes que tienen esa prioridad."""
-    return [i for i in range(len(codigos)) if seguimiento[codigos[i]]["prioridad"] == prioridad]
+def buscar_binaria(codigos, buscado):
+    """Solo sirve si `codigos` está ordenado. Compara con el elemento del medio y
+    descarta la mitad que no puede contenerlo. Devuelve (posición o -1, comparaciones).
+    Funciona con texto porque EXP-AAAA-NNNN tiene siempre el mismo largo."""
+    izquierda = 0
+    derecha = len(codigos) - 1
+    comparaciones = 0
+    while izquierda <= derecha:
+        medio = (izquierda + derecha) // 2
+        comparaciones += 1
+        if codigos[medio] == buscado:
+            return medio, comparaciones
+        if codigos[medio] < buscado:
+            izquierda = medio + 1
+        else:
+            derecha = medio - 1
+    return -1, comparaciones
 
 
-def buscar_por_area(codigos, seguimiento, texto):
-    """Posiciones de los expedientes cuya área de destino contiene el texto."""
-    texto = texto.strip().lower()
-    return [i for i in range(len(codigos)) if texto in seguimiento[codigos[i]]["area"].lower()]
+def localizar_codigo(codigos, texto):
+    """Elige el algoritmo: binaria si la lista está ordenada por código, si no secuencial.
+    Devuelve (posición, nombre del método, comparaciones).
+    Nota: verificar el orden recorre la lista una vez; con 100 expedientes es
+    despreciable. En un sistema grande se guardaría una bandera 'ordenado'."""
+    buscado = normalizar_codigo(texto)
+    if esta_ordenado_por_codigo(codigos):
+        posicion, pasos = buscar_binaria(codigos, buscado)
+        return posicion, "binaria", pasos
+    posicion, pasos = buscar_secuencial(codigos, buscado)
+    return posicion, "secuencial", pasos
 
 
-def posiciones_por_prioridad(codigos, seguimiento, mayor_primero=True):
-    """Todas las posiciones ordenadas por prioridad (Alta > Media > Baja).
-    A igual prioridad se mantiene el orden actual."""
-    def rango(i):
-        prioridad = seguimiento[codigos[i]]["prioridad"]
-        if prioridad in PRIORIDADES_VALIDAS:
-            return PRIORIDADES_VALIDAS.index(prioridad)
-        return len(PRIORIDADES_VALIDAS)
-    return sorted(range(len(codigos)), key=rango, reverse=not mayor_primero)
+def buscar_expediente(codigos, texto):
+    """Devuelve solo la posición del expediente (-1 si no existe)."""
+    return localizar_codigo(codigos, texto)[0]
 
 
-def cambiar_estado(codigos, seguimiento):
-    """Cambia el estado de un expediente y guarda seguimiento.txt."""
-    codigo = leer_no_vacio("Ingrese el código del expediente: ")
-    posicion = buscar_expediente(codigos, codigo)
-    if posicion == -1:
-        print("No existe el expediente.")
-        return
+def buscar_coincidencias(valores, buscado, parcial=False):
+    """Búsqueda secuencial que devuelve TODAS las posiciones que coinciden.
+    parcial=True: basta con que el valor contenga el texto (ej.: parte del nombre).
+    No distingue mayúsculas de minúsculas."""
+    buscado = buscado.strip().lower()
+    posiciones = []
+    for i in range(len(valores)):
+        valor = valores[i].lower()
+        if (parcial and buscado in valor) or (not parcial and valor == buscado):
+            posiciones.append(i)
+    return posiciones
 
-    codigo = codigos[posicion]
-    s = seguimiento[codigo]
-    print(f"Estado actual de {codigo}: {s['estado']}")
 
-    nuevo = leer_estado("Estados disponibles:")
-    if nuevo is None:
-        print("Operación cancelada.")
-        return
-    if nuevo == s["estado"]:
-        print("El expediente ya tiene ese estado.")
-        return
-
-    s["observacion"] = leer_observacion(s["observacion"])
-    s["estado"] = nuevo
-    s["actualizacion"] = fecha_hora_actual()
-    guardar_seguimiento(codigos, seguimiento)
-    print(f"Estado de {codigo} cambiado a: {nuevo}.")
+def columna_seguimiento(codigos, seguimiento, campo):
+    """Lista con un campo del seguimiento, alineada con `codigos`
+    (así se puede buscar en ella igual que en un arreglo paralelo)."""
+    return [seguimiento[codigo][campo] for codigo in codigos]
 
 
 # =====================================================================
-# PARTE 3: FUNCIONES QUE USAN LOS DOS ARCHIVOS A LA VEZ
+# 4. ORDENAMIENTO (inserción)
+# =====================================================================
+
+def va_despues(a, b, descendente):
+    """True si la clave `a` debe quedar después de la clave `b`."""
+    return a < b if descendente else a > b
+
+
+def ordenar_por_insercion(claves, listas, descendente=False):
+    """Ordenamiento por inserción.
+    claves[i] es el valor por el que se compara la posición i.
+    Cada vez que se mueve una clave se mueve lo mismo en TODAS las `listas`,
+    así los arreglos paralelos siguen alineados.
+    Es estable: si dos claves son iguales, conservan su orden anterior."""
+    claves = list(claves)  # copia: no se altera la lista que se recibe
+    for i in range(1, len(claves)):
+        clave = claves[i]
+        guardados = [lista[i] for lista in listas]
+        j = i - 1
+        while j >= 0 and va_despues(claves[j], clave, descendente):
+            claves[j + 1] = claves[j]
+            for lista in listas:
+                lista[j + 1] = lista[j]
+            j -= 1
+        claves[j + 1] = clave
+        for k in range(len(listas)):
+            listas[k][j + 1] = guardados[k]
+
+
+def calcular_claves(campo, codigos, fechas, tipos, remitentes, seguimiento):
+    """Arma la lista de claves según el criterio elegido."""
+    if campo == "codigo":
+        return list(codigos)
+    if campo == "remitente":
+        return [r.lower() for r in remitentes]
+    if campo == "tipo":
+        return [t.lower() for t in tipos]
+    if campo == "fecha":
+        return [convertir_fecha(f) for f in fechas]
+    # prioridad: Alta=0, Media=1, Baja=2, desconocida=3
+    claves = []
+    for prioridad in columna_seguimiento(codigos, seguimiento, "prioridad"):
+        if prioridad in PRIORIDADES_VALIDAS:
+            claves.append(PRIORIDADES_VALIDAS.index(prioridad))
+        else:
+            claves.append(len(PRIORIDADES_VALIDAS))
+    return claves
+
+
+def elegir_criterio(titulo):
+    """Muestra los criterios y devuelve (descripción, campo, descendente) o None."""
+    descripciones = [c[0] for c in CRITERIOS]
+    elegido = elegir_opcion(titulo, descripciones, True)
+    if elegido is None:
+        return None
+    return CRITERIOS[descripciones.index(elegido)]
+
+
+# =====================================================================
+# 5. SALIDAS: mostrar información
 # =====================================================================
 
 def mostrar_expediente_completo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento, i):
-    """Muestra los datos de expedientes.txt y de seguimiento.txt."""
-    mostrar_expediente(codigos, fechas, tipos, remitentes, asuntos, dnis, i)
+    s = seguimiento[codigos[i]]
+    print(f"Código: {codigos[i]}")
+    print(f"Fecha y hora: {fechas[i]}")
+    print(f"Tipo: {tipos[i]}")
+    print(f"Remitente: {remitentes[i]}")
+    print(f"DNI: {dnis[i] or 'No registrado'}")
+    print(f"Asunto: {asuntos[i]}")
     print("  -- Seguimiento --")
-    mostrar_seguimiento(seguimiento, codigos[i])
+    print(f"  Estado: {s['estado']}")
+    print(f"  Prioridad: {s['prioridad']}")
+    print(f"  Área de destino: {s['area']}")
+    print(f"  Folios: {s['folios']}")
+    print(f"  Fecha de registro: {s['registro']}")
+    print(f"  Última actualización: {s['actualizacion']}")
+    print(f"  Observaciones: {s['observacion']}")
 
+
+def mostrar_lista(posiciones, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
+    if not posiciones:
+        print("No se encontraron expedientes.")
+        return
+    print(f"Se encontraron {len(posiciones)} expediente(s):")
+    for p in posiciones:
+        print(LINEA)
+        mostrar_expediente_completo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento, p)
+
+
+def contar(valores, categorias):
+    """Cuenta cuántos valores hay de cada categoría (arreglo de contadores).
+    Devuelve (conteo, otros) donde conteo[k] corresponde a categorias[k]."""
+    conteo = [0] * len(categorias)
+    otros = 0
+    for valor in valores:
+        if valor in categorias:
+            conteo[categorias.index(valor)] += 1
+        else:
+            otros += 1
+    return conteo, otros
+
+
+def imprimir_conteo(titulo, categorias, conteo, otros):
+    print(f"\n{titulo}")
+    for k in range(len(categorias)):
+        print(f"  {categorias[k]:<12} {conteo[k]:>3}  {'#' * conteo[k]}")
+    if otros:
+        print(f"  {'Otros':<12} {otros:>3}")
+
+
+def mostrar_reporte(codigos, tipos, seguimiento):
+    """Reporte resumen: la información que antes había que contar a mano."""
+    print("\n--- REPORTE RESUMEN ---")
+    print(f"Total de expedientes: {len(codigos)} (capacidad: {MAX_EXPEDIENTES})")
+    estados = columna_seguimiento(codigos, seguimiento, "estado")
+    prioridades = columna_seguimiento(codigos, seguimiento, "prioridad")
+    imprimir_conteo("Por estado:", ESTADOS_VALIDOS, *contar(estados, ESTADOS_VALIDOS))
+    imprimir_conteo("Por prioridad:", PRIORIDADES_VALIDAS, *contar(prioridades, PRIORIDADES_VALIDAS))
+    imprimir_conteo("Por tipo:", TIPOS_VALIDOS, *contar(tipos, TIPOS_VALIDOS))
+
+    # Pendientes de prioridad Alta: los que requieren atención primero
+    urgentes = []
+    for i in range(len(codigos)):
+        if estados[i] == "Pendiente" and prioridades[i] == "Alta":
+            urgentes.append(codigos[i])
+    print(f"\nPendientes con prioridad Alta: {len(urgentes)}")
+    for codigo in urgentes:
+        print(f"  - {codigo}")
+
+
+# =====================================================================
+# 6. OPERACIONES DEL MENÚ
+# =====================================================================
 
 def registrar_expediente(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
-
     if len(codigos) >= MAX_EXPEDIENTES:
         print("Límite de expedientes alcanzado.")
         return
 
     codigo = generar_codigo(codigos)
-    fecha = fecha_hora_actual()  # la fecha y hora se registran solas
+    fecha = fecha_hora_actual()
     print(f"Código asignado: {codigo}")
     print(f"Fecha y hora de registro: {fecha}")
 
-    tipo = leer_tipo("Seleccione el tipo de documento:")
+    tipo = elegir_opcion("Seleccione el tipo de documento:", TIPOS_VALIDOS)
     remitente = leer_texto("Ingrese remitente: ", 3, 80)
     dni = leer_dni("Ingrese DNI del remitente: ")
     asunto = leer_texto("Ingrese asunto: ", 5, 120)
-
-    # datos que van a seguimiento.txt (el estado se asigna solo: Pendiente)
-    prioridad = leer_prioridad("Seleccione la prioridad:")
+    prioridad = elegir_opcion("Seleccione la prioridad:", PRIORIDADES_VALIDAS)
     area = leer_area_destino()
     folios = leer_folios("Ingrese número de folios: ")
+
+    # Revisión antes de guardar: reduce los errores de digitación
+    print(LINEA)
+    print(f"{codigo} | {tipo} | {remitente} (DNI {dni})")
+    print(f"Asunto: {asunto}")
+    print(f"Prioridad: {prioridad} | Área: {area} | Folios: {folios}")
+    if not confirmar("¿Los datos son correctos? ¿Registrar el expediente?"):
+        print("Registro cancelado. No se guardó nada.")
+        return
 
     codigos.append(codigo)
     fechas.append(fecha)
@@ -598,21 +576,11 @@ def registrar_expediente(codigos, fechas, tipos, remitentes, asuntos, dnis, segu
     dnis.append(dni)
     seguimiento[codigo] = crear_seguimiento(prioridad, area, folios, fecha)
 
-    guardar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis)
-    guardar_seguimiento(codigos, seguimiento)
-    print("Expediente registrado correctamente (estado: Pendiente).")
-
-
-def mostrar_lista_completa(posiciones, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
-    """Muestra varios expedientes con los datos de los dos archivos."""
-    print(f"Se encontraron {len(posiciones)} expediente(s):")
-    for p in posiciones:
-        print("-" * 35)
-        mostrar_expediente_completo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento, p)
+    if guardar_todo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
+        print(f"Expediente {codigo} registrado correctamente (estado: Pendiente).")
 
 
 def menu_buscar(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
-
     print("\n--- BUSCAR EXPEDIENTE ---")
     print("1. Por código")
     print("2. Por nombre del remitente")
@@ -625,201 +593,199 @@ def menu_buscar(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
     modo = input("Seleccione cómo buscar: ").strip()
 
     if modo == "1":
-        codigo = leer_no_vacio("Ingrese el código que desea buscar: ")
-        posicion = buscar_expediente(codigos, codigo)
+        texto = leer_no_vacio("Ingrese el código que desea buscar: ")
+        posicion, metodo, pasos = localizar_codigo(codigos, texto)
+        print(f"(Búsqueda {metodo}: {pasos} comparación(es) sobre {len(codigos)} expediente(s))")
         if posicion == -1:
             print("No existe el expediente.")
         else:
             print("Expediente encontrado:")
             mostrar_expediente_completo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento, posicion)
+        return
 
-    elif modo == "2":
+    if modo == "2":
         nombre = leer_no_vacio("Ingrese el nombre (o parte del nombre): ")
-        posiciones = buscar_por_nombre(remitentes, nombre)
-        if not posiciones:
-            print("No se encontraron expedientes con ese nombre.")
-        else:
-            print(f"Se encontraron {len(posiciones)} expediente(s):")
-            for p in posiciones:
-                print("-" * 35)
-                mostrar_expediente_completo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento, p)
-
+        posiciones = buscar_coincidencias(remitentes, nombre, parcial=True)
     elif modo == "3":
-        dni = leer_dni("Ingrese el DNI: ")
-        posiciones = buscar_por_dni(dnis, dni)
-        if not posiciones:
-            print("No se encontraron expedientes con ese DNI.")
-        else:
-            print(f"Se encontraron {len(posiciones)} expediente(s):")
-            for p in posiciones:
-                print("-" * 35)
-                mostrar_expediente_completo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento, p)
-
+        posiciones = buscar_coincidencias(dnis, leer_dni("Ingrese el DNI: "))
     elif modo == "4":
         estado = elegir_opcion("Seleccione el estado a buscar:", ESTADOS_VALIDOS, True)
         if estado is None:
-            print("Búsqueda cancelada.")
             return
-        posiciones = buscar_por_estado(codigos, seguimiento, estado)
-        if not posiciones:
-            print(f"No hay expedientes en estado {estado}.")
-        else:
-            mostrar_lista_completa(posiciones, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-
+        posiciones = buscar_coincidencias(columna_seguimiento(codigos, seguimiento, "estado"), estado)
     elif modo == "5":
-        print("\n--- BUSCAR POR PRIORIDAD ---")
-        print("1. De mayor a menor prioridad (Alta, Media, Baja)")
-        print("2. De menor a mayor prioridad (Baja, Media, Alta)")
-        print("3. Solo una prioridad")
-        print("0. Volver")
-        sub = input("Seleccione una opción: ").strip()
-
-        if sub == "1":
-            posiciones = posiciones_por_prioridad(codigos, seguimiento, True)
-            mostrar_lista_completa(posiciones, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-        elif sub == "2":
-            posiciones = posiciones_por_prioridad(codigos, seguimiento, False)
-            mostrar_lista_completa(posiciones, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-        elif sub == "3":
-            prioridad = elegir_opcion("Seleccione la prioridad a buscar:", PRIORIDADES_VALIDAS, True)
-            if prioridad is None:
-                print("Búsqueda cancelada.")
-                return
-            posiciones = buscar_por_prioridad(codigos, seguimiento, prioridad)
-            if not posiciones:
-                print(f"No hay expedientes con prioridad {prioridad}.")
-            else:
-                mostrar_lista_completa(posiciones, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-        elif sub == "0":
+        prioridad = elegir_opcion("Seleccione la prioridad a buscar:", PRIORIDADES_VALIDAS, True)
+        if prioridad is None:
             return
-        else:
-            print("Opción no válida.")
-
+        posiciones = buscar_coincidencias(columna_seguimiento(codigos, seguimiento, "prioridad"), prioridad)
     elif modo == "6":
         area = leer_area_destino()
-        posiciones = buscar_por_area(codigos, seguimiento, area)
-        if not posiciones:
-            print("No se encontraron expedientes en esa área.")
-        else:
-            mostrar_lista_completa(posiciones, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-
+        posiciones = buscar_coincidencias(columna_seguimiento(codigos, seguimiento, "area"), area, parcial=True)
     elif modo == "7":
         folios = leer_folios("Ingrese el número de folios que desea buscar: ")
-        posiciones = buscar_por_folios(codigos, seguimiento, folios)
-        if not posiciones:
-            print(f"No se encontraron expedientes con {folios} folio(s).")
-        else:
-            mostrar_lista_completa(posiciones, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-
+        posiciones = buscar_coincidencias(columna_seguimiento(codigos, seguimiento, "folios"), folios)
     elif modo == "0":
         return
     else:
         print("Opción no válida.")
+        return
+
+    mostrar_lista(posiciones, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
+
+
+def menu_ordenar(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
+    """Reordena los arreglos y guarda el nuevo orden en los archivos."""
+    criterio = elegir_criterio("\n--- ORDENAR EXPEDIENTES ---")
+    if criterio is None:
+        return
+    descripcion, campo, descendente = criterio
+
+    claves = calcular_claves(campo, codigos, fechas, tipos, remitentes, seguimiento)
+    orden_anterior = list(codigos)
+    ordenar_por_insercion(claves, [codigos, fechas, tipos, remitentes, asuntos, dnis], descendente)
+
+    texto = descripcion[0].lower() + descripcion[1:]  # "Por código" -> "por código"
+    if codigos == orden_anterior:
+        print(f"Los expedientes ya estaban ordenados {texto}.")
+    elif guardar_todo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
+        print(f"Expedientes ordenados {texto} y guardados.")
+    if campo == "codigo" and not descendente:
+        print("La búsqueda por código usará ahora búsqueda binaria.")
+
+
+def menu_listar(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
+    """Muestra los expedientes en el orden elegido SIN modificar los archivos:
+    se ordena solo una lista de posiciones [0, 1, 2, ...] con la misma inserción."""
+    opciones = ["Orden actual (como están guardados)"] + [c[0] for c in CRITERIOS]
+    elegido = elegir_opcion("\n--- LISTAR EXPEDIENTES ---", opciones, True)
+    if elegido is None:
+        return
+    posiciones = list(range(len(codigos)))
+    if elegido != opciones[0]:
+        _, campo, descendente = CRITERIOS[opciones.index(elegido) - 1]
+        claves = calcular_claves(campo, codigos, fechas, tipos, remitentes, seguimiento)
+        ordenar_por_insercion(claves, [posiciones], descendente)
+    mostrar_lista(posiciones, codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
+
+
+def cambiar_estado(codigos, seguimiento):
+    """Actualiza el estado del trámite; si se deriva, pide la nueva área."""
+    posicion = buscar_expediente(codigos, leer_no_vacio("Ingrese el código del expediente: "))
+    if posicion == -1:
+        print("No existe el expediente.")
+        return
+
+    codigo = codigos[posicion]
+    s = seguimiento[codigo]
+    print(f"Estado actual de {codigo}: {s['estado']} (área: {s['area']})")
+
+    nuevo = elegir_opcion("Estados disponibles:", ESTADOS_VALIDOS, True)
+    if nuevo is None:
+        print("Operación cancelada.")
+        return
+    if nuevo == s["estado"] and nuevo != "Derivado":
+        print("El expediente ya tiene ese estado.")
+        return
+
+    if nuevo == "Derivado":
+        s["area"] = leer_area_destino()
+    s["observacion"] = leer_observacion(s["observacion"])
+    s["estado"] = nuevo
+    s["actualizacion"] = fecha_hora_actual()
+    if guardar_seguimiento(codigos, seguimiento):
+        print(f"Estado de {codigo} cambiado a: {nuevo}.")
 
 
 def eliminar_expediente(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
     """Elimina un expediente de los dos archivos, pidiendo confirmación."""
-    codigo = leer_no_vacio("Ingrese el código del expediente a eliminar: ")
-    posicion = buscar_expediente(codigos, codigo)
+    posicion = buscar_expediente(codigos, leer_no_vacio("Ingrese el código del expediente a eliminar: "))
     if posicion == -1:
         print("No existe el expediente.")
         return
 
     print("Se eliminará el siguiente expediente:")
     mostrar_expediente_completo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento, posicion)
-
-    decision = elegir_opcion(
-        "¿Está seguro de eliminarlo? Esta acción no se puede deshacer.",
-        ["Sí, eliminar", "No, cancelar"],
-    )
-    if decision != "Sí, eliminar":
+    if not confirmar("¿Está seguro de eliminarlo? Esta acción no se puede deshacer."):
         print("Eliminación cancelada.")
         return
 
     codigo = codigos[posicion]
-    del codigos[posicion]
-    del fechas[posicion]
-    del tipos[posicion]
-    del remitentes[posicion]
-    del asuntos[posicion]
-    del dnis[posicion]
+    for lista in (codigos, fechas, tipos, remitentes, asuntos, dnis):
+        del lista[posicion]  # se borra la misma posición en los seis arreglos
     del seguimiento[codigo]
 
-    guardar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis)
-    guardar_seguimiento(codigos, seguimiento)
-    print(f"Expediente {codigo} eliminado correctamente.")
+    if guardar_todo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento):
+        print(f"Expediente {codigo} eliminado correctamente.")
 
+
+# =====================================================================
+# 7. PROGRAMA PRINCIPAL
+# =====================================================================
 
 def main():
-
+    # Arreglos paralelos: la posición i de cada lista es el mismo expediente.
     codigos = []
     fechas = []
     tipos = []
     remitentes = []
     asuntos = []
     dnis = []
-    seguimiento = {}
+    seguimiento = {}  # código -> datos de seguimiento
 
-    cantidad = cargar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis)
-    if cantidad:
-        print(f"Se cargaron {cantidad} expediente(s) desde {os.path.basename(ARCHIVO)}.")
+    descartadas = cargar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis)
+    if codigos:
+        print(f"Se cargaron {len(codigos)} expediente(s) desde {os.path.basename(ARCHIVO)}.")
+    if descartadas:
+        print(f"Aviso: se ignoraron {descartadas} línea(s) dañadas o repetidas del archivo.")
 
     cargar_seguimiento(seguimiento)
-    if completar_seguimiento(codigos, seguimiento):
-        guardar_seguimiento(codigos, seguimiento)
+    if completar_seguimiento(codigos, seguimiento) or descartadas:
+        guardar_todo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
 
-    while True:
-        print("\n===== MESA DE PARTES =====")
-        print("1. Registrar expediente")
-        print("2. Buscar expediente")
-        print("3. Ordenar expedientes")
-        print("4. Listar expedientes")
-        print("5. Cambiar estado de un expediente")
-        print("6. Eliminar expediente")
-        print("0. Salir")
+    opciones_que_requieren_datos = ["2", "3", "4", "5", "6", "7"]
 
-        opcion = input("Seleccione una opción: ").strip()
+    try:
+        while True:
+            print("\n===== MESA DE PARTES =====")
+            print("1. Registrar expediente")
+            print("2. Buscar expediente")
+            print("3. Ordenar expedientes")
+            print("4. Listar expedientes")
+            print("5. Cambiar estado de un expediente")
+            print("6. Eliminar expediente")
+            print("7. Reporte resumen")
+            print("0. Salir")
+            opcion = input("Seleccione una opción: ").strip()
 
-        if opcion == "1":
-            registrar_expediente(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-
-        elif opcion == "2":
-            if not codigos:
+            if opcion in opciones_que_requieren_datos and not codigos:
                 print("No hay expedientes registrados.")
-                continue
-            menu_buscar(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-
-        elif opcion == "3":
-            if len(codigos) < 2:
-                print("Se necesitan al menos dos expedientes para ordenar.")
+            elif opcion == "1":
+                registrar_expediente(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
+            elif opcion == "2":
+                menu_buscar(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
+            elif opcion == "3":
+                if len(codigos) < 2:
+                    print("Se necesitan al menos dos expedientes para ordenar.")
+                else:
+                    menu_ordenar(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
+            elif opcion == "4":
+                menu_listar(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
+            elif opcion == "5":
+                cambiar_estado(codigos, seguimiento)
+            elif opcion == "6":
+                eliminar_expediente(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
+            elif opcion == "7":
+                mostrar_reporte(codigos, tipos, seguimiento)
+            elif opcion == "0":
+                break
             else:
-                menu_ordenar(codigos, fechas, tipos, remitentes, asuntos, dnis)
-                # seguimiento.txt se reescribe en el mismo orden que expedientes.txt
-                guardar_seguimiento(codigos, seguimiento)
+                print("Opción no válida. Intente nuevamente.")
+    except (KeyboardInterrupt, EOFError):
+        print("\nSe interrumpió el programa.")
 
-        elif opcion == "4":
-            menu_listar(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-
-        elif opcion == "5":
-            if not codigos:
-                print("No hay expedientes registrados.")
-                continue
-            cambiar_estado(codigos, seguimiento)
-
-        elif opcion == "6":
-            if not codigos:
-                print("No hay expedientes registrados.")
-                continue
-            eliminar_expediente(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
-
-        elif opcion == "0":
-            guardar_expedientes(codigos, fechas, tipos, remitentes, asuntos, dnis)
-            guardar_seguimiento(codigos, seguimiento)
-            print("Saliendo del sistema.")
-            break
-
-        else:
-            print("Opción no válida. Intente nuevamente.")
+    # Siempre se guarda al salir, incluso si se cerró con Ctrl+C
+    guardar_todo(codigos, fechas, tipos, remitentes, asuntos, dnis, seguimiento)
+    print("Datos guardados. Saliendo del sistema.")
 
 
 if __name__ == "__main__":
