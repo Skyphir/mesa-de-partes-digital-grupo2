@@ -1,0 +1,4 @@
+expedientes.txt
+seguimiento.txt
+*.tmp
+__pycache__/
